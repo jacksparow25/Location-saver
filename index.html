@@ -1,0 +1,165 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>PinKeep</title>
+<script src="app-config.js"></script>
+<script src="capacitor-bridge.js" defer></script>
+<style>
+:root{--bg:#eef2f0;--card:#fff;--fg:#14201c;--mut:#5b6b65;--line:#d5deda;--acc:#0b7a5c;--on:#fff;--r:14px}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1417;--card:#192126;--fg:#e7edf0;--mut:#9aabb2;--line:#2b373e;--acc:#4ccfa0;--on:#062018}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main,header{max-width:900px;margin:auto;padding:16px}header{display:flex;gap:8px;align-items:center}h1{flex:1;margin:0;font-size:1.6rem;letter-spacing:-.02em}
+.btn,.input{min-height:48px;border-radius:var(--r);border:1px solid var(--line);background:var(--card);color:var(--fg);font:inherit;padding:8px 14px}
+.btn{font-weight:600;cursor:pointer;transition:transform .15s,opacity .15s}.btn:active{transform:scale(.97)}.btn-primary{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.input{width:100%}:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+#list{display:grid;gap:10px;grid-template-columns:repeat(auto-fill,minmax(min(100%,340px),1fr));padding:16px 0 96px}
+.card{display:flex;background:var(--card);border:1px solid var(--line);border-radius:var(--r)}
+.go{flex:1;min-width:0;display:flex;gap:12px;align-items:center;text-align:left;background:none;border:0;color:inherit;font:inherit;padding:14px;border-radius:var(--r);cursor:pointer}
+.go svg{flex:none;color:var(--acc)}.go b{display:block;font-size:1.05rem}.go small{display:block;color:var(--mut)}.go span{min-width:0;overflow-wrap:anywhere}
+.more{min-width:48px;border:0;background:none;color:var(--mut);font-size:1.5rem;cursor:pointer;border-radius:var(--r)}
+#addBtn{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom));box-shadow:0 6px 20px #0004}
+#empty{text-align:center;color:var(--mut);padding:40px 16px}
+dialog{width:min(440px,calc(100% - 24px));border:1px solid var(--line);border-radius:var(--r);background:var(--card);color:var(--fg);padding:16px}dialog[open]{animation:up .2s}dialog::backdrop{background:#0008}
+@keyframes up{from{opacity:0;transform:translateY(12px)}}
+dialog h2{margin:0 0 12px;font-size:1.2rem}label{display:block;margin-bottom:12px;color:var(--mut)}.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.row .btn{flex:1}
+.box{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px;margin-bottom:12px}.box h2{margin:0 0 8px;font-size:1.1rem}
+#updBarWrap{height:8px;background:var(--line);border-radius:8px;overflow:hidden}#updBar{height:100%;width:0;background:var(--acc)}
+#toast{position:fixed;left:16px;right:16px;bottom:84px;text-align:center;background:var(--fg);color:var(--bg);border-radius:var(--r);padding:12px}
+.hidden{display:none !important}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<header><h1 id="title">PinKeep</h1><button class="btn" id="setBtn">Settings</button><button class="btn hidden" id="settingsBackBtn">Back</button></header>
+<main id="home">
+<input class="input" id="search" type="search" placeholder="Search places" aria-label="Search places">
+<div id="list"></div>
+<div id="empty">No places yet.<br>In Google Maps, tap a place, then Share, then PinKeep. Or tap Add place.</div>
+<button class="btn btn-primary" id="addBtn">Add place</button>
+</main>
+<main id="settingsScreen" class="hidden">
+<div class="box" id="updCard"><h2>App updates</h2><p id="updVer"></p><p id="updMsg"></p>
+<div id="updBarWrap" class="hidden"><div id="updBar"></div></div>
+<div class="row"><button class="btn" id="updCheckBtn">Check for updates</button><button class="btn btn-primary hidden" id="updInstallBtn">Install update</button></div>
+<label><input type="checkbox" id="updAuto"> Check automatically</label>
+<details><summary>Update link (advanced)</summary><input class="input" id="updUrl" type="url"></details></div>
+<div class="box"><h2>Backup</h2><p>Save your places to a file, or bring them back.</p><div class="row"><button class="btn" id="expBtn">Export backup</button><button class="btn" id="impBtn">Import backup</button></div><input type="file" id="file" class="hidden" accept=".json,application/json"></div>
+</main>
+<dialog id="dlg"><h2 id="dt"></h2>
+<label>Name<input class="input" id="fName" maxlength="120"></label>
+<label>Google Maps link, coordinates or address<input class="input" id="fLoc"></label>
+<div class="row"><button class="btn" id="delBtn">Delete</button><button class="btn" id="cancelBtn">Cancel</button><button class="btn btn-primary" id="saveBtn">Save place</button></div></dialog>
+<div id="toast" class="hidden" role="status"></div>
+<script>
+(function(){
+var $=function(id){return document.getElementById(id)},KEY='pinkeep_places',P=[],edit=null,tm;
+try{P=JSON.parse(localStorage.getItem(KEY))||[]}catch(e){}
+function store(){try{localStorage.setItem(KEY,JSON.stringify(P))}catch(e){say('Could not save. Storage is full.')}}
+function say(t){$('toast').textContent=t;$('toast').classList.remove('hidden');clearTimeout(tm);tm=setTimeout(function(){$('toast').classList.add('hidden')},3000)}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function isUrl(s){return /^https?:\/\//i.test(s)}
+function coords(s){var d;try{d=decodeURIComponent(s)}catch(e){d=s}
+  var N='(-?\\d{1,3}\\.\\d+)',m=d.match(new RegExp('!3d'+N+'!4d'+N))||d.match(new RegExp('(?:[?&](?:q|query|destination|daddr|ll)=|/search/|/dir//)(?:loc:)?'+N+',[ +]*'+N))||d.match(new RegExp('^\\s*'+N+'\\s*,\\s*'+N+'\\s*$'))||d.match(new RegExp('@'+N+','+N));
+  return m?m[1]+','+m[2]:''}
+function target(p){var c=p.c||coords(p.l),dest=c||(isUrl(p.l)?'':p.l);
+  return dest?'https://www.google.com/maps/dir/?api=1&destination='+encodeURIComponent(dest)+'&dir_action=navigate':p.l}
+function openMap(p){var u=target(p);if(window.Native)Native.open(u);else window.open(u,'_blank')}
+// Short links hold no coordinates: follow them once when online
+function resolve(p){var C=window.Capacitor,H=C&&C.Plugins&&C.Plugins.CapacitorHttp;if(!H||!isUrl(p.l)||coords(p.l))return;
+  H.get({url:p.l,connectTimeout:8000,readTimeout:8000}).then(function(r){var c=coords(r.url||'');if(c){p.c=c;store();render()}}).catch(function(){})}
+function render(){var q=$('search').value.toLowerCase(),a=P.filter(function(p){return p.n.toLowerCase().indexOf(q)>-1});
+  $('list').innerHTML=a.map(function(p){var c=p.c||coords(p.l);return '<div class="card"><button class="go" data-go="'+p.id+'"><svg width="28" height="28" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2a8 8 0 0 0-8 8c0 6 8 12 8 12s8-6 8-12a8 8 0 0 0-8-8zm0 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6z"/></svg><span><b>'+esc(p.n)+'</b><small>'+esc(c||(isUrl(p.l)?'Google Maps link':p.l))+'</small></span></button><button class="more" data-ed="'+p.id+'" aria-label="Edit '+esc(p.n)+'">⋮</button></div>'}).join('');
+  $('empty').classList.toggle('hidden',P.length>0)}
+function form(p,draft){edit=p;$('dt').textContent=p?'Edit place':'Add place';$('fName').value=(p||draft||{}).n||'';$('fLoc').value=(p||draft||{}).l||'';$('delBtn').classList.toggle('hidden',!p);$('dlg').showModal()}
+function add(n,l){var p={id:Date.now().toString(36)+Math.random().toString(36).slice(2,6),n:n,l:l,c:''};P.unshift(p);store();render();resolve(p)}
+$('saveBtn').onclick=function(){var n=$('fName').value.trim(),l=$('fLoc').value.trim(),u=l.match(/https?:\/\/\S+/);if(u)l=u[0];
+  if(!n||!l)return say('Enter a name and a location.');
+  if(edit){if(edit.l!==l)edit.c='';edit.n=n;edit.l=l;store();render();resolve(edit)}else add(n,l);$('dlg').close();say('Saved '+n)};
+$('delBtn').onclick=function(){if(!confirm('Delete '+edit.n+'?'))return;P.splice(P.indexOf(edit),1);store();render();$('dlg').close()};
+$('cancelBtn').onclick=function(){$('dlg').close()};$('addBtn').onclick=function(){form()};$('search').oninput=render;
+$('list').onclick=function(e){var b=e.target.closest('button');if(!b)return;var id=b.dataset.go||b.dataset.ed,p=P.filter(function(x){return x.id===id})[0];if(b.dataset.go)openMap(p);else form(p)};
+window.takeShare=function(){if(!window.Native)return;var t=Native.take();if(!t)return;
+  var parts=t.split('@@'),sub=parts.length>1?parts.shift():'',body=parts.join('@@'),u=body.match(/https?:\/\/\S+/);
+  if(!u)return say('No link found in the shared text.');
+  var line=body.replace(/https?:\/\/\S+/g,'').split('\n').map(function(x){return x.trim()}).filter(Boolean)[0],n=(line||sub).trim().slice(0,120);
+  var old=P.filter(function(p){return p.l===u[0]})[0];show(false);if($('dlg').open)$('dlg').close();
+  if(old)return say('Already saved as '+old.n);
+  if(n){add(n,u[0]);say('Saved '+n)}else form(null,{l:u[0]})};
+function show(s){$('home').classList.toggle('hidden',s);$('settingsScreen').classList.toggle('hidden',!s);$('setBtn').classList.toggle('hidden',s);$('settingsBackBtn').classList.toggle('hidden',!s);$('title').textContent=s?'Settings':'PinKeep'}
+window.appGoSettings=function(){show(true)};$('setBtn').onclick=function(){show(true)};$('settingsBackBtn').onclick=function(){show(false)};
+$('expBtn').onclick=function(){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(P)],{type:'application/json'}));a.download='pinkeep-backup.json';document.body.appendChild(a);a.click();a.remove()};
+$('impBtn').onclick=function(){$('file').click()};
+$('file').onchange=function(){var f=this.files[0];if(!f)return;f.text().then(function(t){var a=JSON.parse(t),k=0;if(!Array.isArray(a))throw 0;
+  a.forEach(function(x){if(x&&typeof x.n==='string'&&typeof x.l==='string'&&!P.some(function(p){return p.n===x.n&&p.l===x.l})){P.push({id:Date.now().toString(36)+(k++),n:x.n,l:x.l,c:coords(String(x.c||''))});}});
+  store();render();say('Imported '+k+' places')}).catch(function(){say('That file is not a PinKeep backup.')});this.value=''};
+var dark=matchMedia('(prefers-color-scheme:dark)');
+addEventListener('load',function(){if(window.nativeTheme)nativeTheme(dark.matches?'#0f1417':'#eef2f0',dark.matches);takeShare();setTimeout(takeShare,700)});
+document.addEventListener('visibilitychange',function(){if(!document.hidden)takeShare()});
+render();
+})();
+</script>
+<script id="aiboxHead">(function HEAD_CLIENT(){
+  if(window.__aiboxHead)return;window.__aiboxHead=1;
+  var C=window.APP_CONFIG||{},m=/github\.com\/([^\/\s]+\/[^\/\s]+)\//.exec(C.updateUrl||'');
+  if(!m||!C.version||C.version==='dev')return;
+  var repo=m[1],cur=String(C.version).replace(/^v/i,''),P='aiboxhead_'+repo.replace(/[^\w]/g,'_')+'_';
+  function ls(k,v){try{if(v===undefined)return localStorage.getItem(P+k)||'';if(v==='')localStorage.removeItem(P+k);else localStorage.setItem(P+k,v)}catch(e){}return ''}
+  function cmp(a,b){a=String(a).replace(/^v/i,'').split('.');b=String(b).replace(/^v/i,'').split('.');for(var i=0;i<Math.max(a.length,b.length);i++){var x=parseInt(a[i],10)||0,y=parseInt(b[i],10)||0;if(x!==y)return x>y?1:-1}return 0}
+  function el(t,css,txt){var e=document.createElement(t);if(css)e.style.cssText=css;if(txt!=null)e.textContent=txt;return e}
+  var BASE='font-family:inherit;',BTN='padding:12px 16px;border:0;border-radius:12px;font-size:1rem;font-weight:700;background:var(--accent,#ff9f1c);color:#1a1200;cursor:pointer;';
+  var BTN2='padding:12px 16px;border:1px solid currentColor;border-radius:12px;font-size:1rem;font-weight:700;background:transparent;color:inherit;cursor:pointer;';
+  var box=null,stt=null,tmr=0;
+  function openUrl(u){try{window.open(u,'_blank')}catch(e){location.href=u}}
+  function ready(f){if(document.body)f();else document.addEventListener('DOMContentLoaded',f)}
+  function st(t){if(stt)stt.textContent=t}
+  function done(tag){if(tag)ls('later',tag);clearInterval(tmr);try{if(box)box.remove()}catch(e){}box=null;stt=null}
+  function upd(){var chk=document.getElementById('updCheckBtn');
+    if(!chk){openUrl('https://github.com/'+repo+'/releases/latest');return}
+    st('Checking for the update…');chk.click();var n=0,went=0;clearInterval(tmr);
+    tmr=setInterval(function(){n++;var ins=document.getElementById('updInstallBtn'),mg=document.getElementById('updMsg');
+      if(mg&&mg.textContent)st(mg.textContent);
+      if(ins&&!went&&!ins.classList.contains('hidden')){went=1;ins.click()}
+      if(n===40&&!went)st('Could not start the update here. You can update later from Settings.');
+      if(n>600||!box)clearInterval(tmr)},500)}
+  function show(tag,notes){ready(function(){if(box)return;
+    box=el('div','position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147482000;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:18px;'+BASE);
+    var card=el('div','background:var(--panel,#171e23);color:var(--text,#e7edf0);border:1px solid var(--line,#2a363e);border-radius:16px;padding:18px;max-width:420px;width:100%;max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)');
+    card.appendChild(el('div','font-size:.7rem;letter-spacing:.06em;opacity:.6;margin-bottom:6px','UPDATE AVAILABLE'));
+    card.appendChild(el('h2','margin:0 0 8px;font-size:1.15rem','A new update is ready'));
+    if(notes){card.appendChild(el('div','font-size:.8rem;opacity:.7;margin-bottom:4px','What is new'));card.appendChild(el('p','margin:0 0 12px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere',notes))}
+    stt=el('p','min-height:1.2em;margin:0 0 8px;font-size:.85rem;opacity:.85','');card.appendChild(stt);
+    var row=el('div','display:flex;gap:8px'),b1=el('button',BTN+'flex:1','Update now'),b2=el('button',BTN2+'flex:1','Later');
+    b1.onclick=upd;b2.onclick=function(){done(tag)};box.onclick=function(e){if(e.target===box)done(tag)};
+    row.appendChild(b1);row.appendChild(b2);card.appendChild(row);box.appendChild(card);document.body.appendChild(box)})}
+  function check(force){var au=document.getElementById('updAuto');if(au&&!au.checked)return;
+    if(!force&&Date.now()-(+ls('t')||0)<600000)return;ls('t',String(Date.now()));
+    try{fetch('https://raw.githubusercontent.com/'+repo+'/HEAD/aibox-notice.json?t='+(Date.now()/60000|0),{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){
+      var a=j&&j.announce;if(!a||!a.version)return;var tag=String(a.version).replace(/^v/i,'');if(cmp(tag,cur)<=0||ls('later')===tag)return;
+      show(tag,String(a.msg||'').slice(0,600))}).catch(function(){})}catch(e){}}
+  var cat=null;
+  function others(){return((cat&&cat.apps)||[]).filter(function(a){return a&&a.repo&&String(a.repo).toLowerCase()!==repo.toLowerCase()})}
+  function paintBtn(){ready(function(){var card=document.getElementById('updCard'),b=document.getElementById('aiboxMoreBtn');
+    if(!others().length){if(b)b.remove();return}
+    if(!card)return;var label='More apps from '+(cat.owner||'the owner');
+    if(!b){b=el('button','padding:10px 16px;margin:6px',label);b.id='aiboxMoreBtn';b.type='button';b.onclick=more;card.appendChild(b)}else b.textContent=label})}
+  function loadCat(){try{cat=JSON.parse(ls('cat')||'null')}catch(e){cat=null}paintBtn();
+    try{fetch('https://raw.githubusercontent.com/'+repo.split('/')[0]+'/aibox-catalog/HEAD/apps.json?t='+(Date.now()/60000|0),{cache:'no-store'}).then(function(r){return r.ok?r.json():null}).then(function(j){if(!j||!j.apps)return;cat=j;ls('cat',JSON.stringify(j));paintBtn()}).catch(function(){})}catch(e){}}
+  function grab(a,btn,msg){btn.disabled=true;msg.textContent='Looking for the latest version…';
+    fetch('https://api.github.com/repos/'+a.repo+'/releases/latest',{headers:{'Accept':'application/vnd.github+json'}}).then(function(r){if(!r.ok)throw new Error('none');return r.json()}).then(function(j){
+      var f=(j.assets||[]).filter(function(x){return /\.apk$/i.test(x.name)})[0];if(!f)throw new Error('none');msg.textContent='Downloading '+f.name+'…';
+      return fetch(f.url,{headers:{'Accept':'application/octet-stream'}}).then(function(r){if(!r.ok)throw new Error('dl');return r.blob()}).then(function(bl){
+        var u=URL.createObjectURL(bl),x=document.createElement('a');x.href=u;x.download=f.name;document.body.appendChild(x);x.click();x.remove();setTimeout(function(){URL.revokeObjectURL(u)},4000);
+        msg.textContent='Downloaded. Open it from Downloads or the notification and tap Install.'},function(){try{window.open(f.browser_download_url,'_blank')}catch(e){}msg.textContent='Opening the download in your browser…'})})
+    .catch(function(e){msg.textContent=e&&e.message==='none'?'Not available to download yet.':'Could not download. Try again later.'}).then(function(){btn.disabled=false})}
+  function more(){ready(function(){var l=others();if(!l.length||document.getElementById('aiboxMore'))return;
+    var ov=el('div','position:fixed;left:0;top:0;right:0;bottom:0;z-index:2147482500;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center;padding:18px;'+BASE);ov.id='aiboxMore';
+    var card=el('div','background:var(--panel,#171e23);color:var(--text,#e7edf0);border:1px solid var(--line,#2a363e);border-radius:16px;padding:16px;max-width:440px;width:100%;max-height:85vh;overflow:auto;box-shadow:0 10px 40px rgba(0,0,0,.5)');
+    card.appendChild(el('h2','margin:0 0 10px;font-size:1.1rem','More apps from '+(cat.owner||'the owner')));
+    l.forEach(function(a){var row=el('div','border:1px solid var(--line,#2a363e);border-radius:12px;padding:10px;margin-bottom:8px');
+      row.appendChild(el('div','font-weight:700',a.name||String(a.repo).split('/')[1]));if(a.desc)row.appendChild(el('div','font-size:.8rem;opacity:.75;margin:2px 0 8px',a.desc));
+      var b=el('button',BTN+'padding:8px 14px;font-size:.85rem','Download'),msg=el('div','font-size:.78rem;opacity:.85;margin-top:6px;min-height:1em','');
+      b.onclick=function(){grab(a,b,msg)};row.appendChild(b);row.appendChild(msg);card.appendChild(row)});
+    var x=el('button',BTN2+'width:100%','Close');x.onclick=function(){ov.remove()};card.appendChild(x);ov.onclick=function(e){if(e.target===ov)ov.remove()};
+    ov.appendChild(card);document.body.appendChild(ov)})}
+  window.aiboxHead={check:function(){check(true)},more:more};
+  function start(){loadCat();setTimeout(check,2500);document.addEventListener('visibilitychange',function(){if(!document.hidden)check()})}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start()
+})();</script></body></html>
